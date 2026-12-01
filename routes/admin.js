@@ -4896,11 +4896,27 @@ router.get(
           );
         }
       }
+      const courierSlugs = [
+        ...new Set(
+          ordersRaw
+            .map((order) => order.shipment?.courier)
+            .filter(Boolean),
+        ),
+      ];
+      const courierDocs = courierSlugs.length
+        ? await Courier.find({ slug: { $in: courierSlugs } })
+            .select("slug name")
+            .lean()
+        : [];
+      const courierNames = new Map(
+        courierDocs.map((courier) => [courier.slug, courier.name]),
+      );
       const orders = await Promise.all(
         ordersRaw.map(async (order) => ({
           ...order,
           orderId: formatOrderIdSuffix(order._id),
           orderNumber: formatOrderNumber(order),
+          courierName: courierNames.get(order.shipment?.courier) || null,
           customerUserId: await resolveCustomerUserId(order),
         })),
       );
@@ -6089,6 +6105,21 @@ router.delete("/timeline-presets/:id", requireAdmin, async (req, res) => {
   }
 });
 
+function markOrderShippedAfterCourierAssignment(order) {
+  if (
+    ["delivered", "returned", "rejected", "failed", "cancelled"].includes(
+      order.status,
+    )
+  ) {
+    return;
+  }
+
+  applyOrderStatusChange(order, "shipped", {
+    reason: "Automatically marked shipped after successful courier assignment.",
+    changedBy: "Auto",
+  });
+}
+
 // PUT /api/admin/orders/:id/shipment — assign courier + tracking, mark handed over
 router.put(
   "/orders/:id/shipment",
@@ -6130,10 +6161,12 @@ router.put(
           buildTrackingUrl(
             courierDoc?.trackingUrlTemplate,
             order.shipment.trackingId,
+            order.billingDetails?.phone,
           ) ||
           defaultTrackingUrl(
             order.shipment.courier,
             order.shipment.trackingId,
+            order.billingDetails?.phone,
           ) ||
           order.shipment.trackingUrl;
       }
@@ -6149,8 +6182,14 @@ router.put(
 
       if (shouldHandOver) {
         order.shipment.handedToCourierAt = new Date();
-        // Status is NOT auto-changed on handover. Order status only changes when
-        // an authorized person explicitly updates it via "Update status".
+      }
+
+      if (
+        markHandedOver &&
+        order.shipment.courier &&
+        (hasCourierRef || hasTrackingLink)
+      ) {
+        markOrderShippedAfterCourierAssignment(order);
       }
 
       order.updatedAt = new Date();
@@ -6308,8 +6347,7 @@ router.post(
         order.shipment.handedToCourierAt || new Date();
       order.shipment.courierStatus = "Booked";
 
-      // Status is NOT auto-changed on booking. Order status only changes when an
-      // authorized person explicitly updates it via the "Update status" action.
+      markOrderShippedAfterCourierAssignment(order);
 
       order.updatedAt = new Date();
       await order.save();

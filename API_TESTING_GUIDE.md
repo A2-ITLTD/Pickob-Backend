@@ -20,7 +20,7 @@ This guide provides ready-to-use examples for testing all API endpoints using **
 ### Base URL
 
 ```
-Development: https://api.pickob.com
+Development: http://localhost:5000
 Production: https://api.yourdomain.com
 ```
 
@@ -68,7 +68,7 @@ Body (JSON):
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/auth/firebase-login \
+curl -X POST http://localhost:5000/api/auth/firebase-login \
   -H "Content-Type: application/json" \
   -d '{
     "email": "user@example.com",
@@ -82,7 +82,7 @@ curl -X POST https://api.pickob.com/api/auth/firebase-login \
 **JavaScript (fetch):**
 
 ```javascript
-fetch("https://api.pickob.com/api/auth/firebase-login", {
+fetch("http://localhost:5000/api/auth/firebase-login", {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
@@ -127,7 +127,7 @@ GET {{baseUrl}}/api/auth/me
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/auth/me \
+curl http://localhost:5000/api/auth/me \
   -b cookies.txt
 ```
 
@@ -164,7 +164,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/admin/login \
+curl -X POST http://localhost:5000/api/admin/login \
   -H "Content-Type: application/json" \
   -d '{
     "email": "admin@Pickob.com",
@@ -200,7 +200,7 @@ POST {{baseUrl}}/api/auth/logout
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/auth/logout \
+curl -X POST http://localhost:5000/api/auth/logout \
   -b cookies.txt \
   -c cookies.txt
 ```
@@ -220,7 +220,7 @@ GET {{baseUrl}}/api/products?page=1&limit=20&sort=priceLow&minPrice=500&maxPrice
 **cURL:**
 
 ```bash
-curl "https://api.pickob.com/api/products?page=1&limit=20&sort=priceLow&minPrice=500&maxPrice=2000"
+curl "http://localhost:5000/api/products?page=1&limit=20&sort=priceLow&minPrice=500&maxPrice=2000"
 ```
 
 **JavaScript:**
@@ -235,7 +235,7 @@ const params = new URLSearchParams({
   categoryId: "cat123",
 });
 
-fetch(`https://api.pickob.com/api/products?${params}`)
+fetch(`http://localhost:5000/api/products?${params}`)
   .then((res) => res.json())
   .then((data) => console.log(data));
 ```
@@ -274,7 +274,7 @@ GET {{baseUrl}}/api/products?q=phone&page=1&limit=20
 **cURL:**
 
 ```bash
-curl "https://api.pickob.com/api/products?q=phone&page=1&limit=20"
+curl "http://localhost:5000/api/products?q=phone&page=1&limit=20"
 ```
 
 ---
@@ -290,7 +290,7 @@ GET {{baseUrl}}/api/products/prod123
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/products/prod123
+curl http://localhost:5000/api/products/prod123
 ```
 
 ---
@@ -306,7 +306,7 @@ GET {{baseUrl}}/api/products/categories
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/products/categories
+curl http://localhost:5000/api/products/categories
 ```
 
 ---
@@ -331,7 +331,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/products/prod123/reviews \
+curl -X POST http://localhost:5000/api/products/prod123/reviews \
   -H "Content-Type: application/json" \
   -b cookies.txt \
   -d '{
@@ -345,7 +345,7 @@ curl -X POST https://api.pickob.com/api/products/prod123/reviews \
 **JavaScript:**
 
 ```javascript
-fetch("https://api.pickob.com/api/products/prod123/reviews", {
+fetch("http://localhost:5000/api/products/prod123/reviews", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   credentials: "include",
@@ -380,7 +380,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/products/prod123/questions \
+curl -X POST http://localhost:5000/api/products/prod123/questions \
   -H "Content-Type: application/json" \
   -b cookies.txt \
   -d '{
@@ -408,7 +408,7 @@ Body (form-data):
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/products/upload \
+curl -X POST http://localhost:5000/api/products/upload \
   -F "image=@/path/to/image.jpg"
 ```
 
@@ -418,7 +418,7 @@ curl -X POST https://api.pickob.com/api/products/upload \
 const formData = new FormData();
 formData.append("image", fileInput.files[0]);
 
-fetch("https://api.pickob.com/api/products/upload", {
+fetch("http://localhost:5000/api/products/upload", {
   method: "POST",
   body: formData,
 })
@@ -465,7 +465,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/orders/quote \
+curl -X POST http://localhost:5000/api/orders/quote \
   -H "Content-Type: application/json" \
   -d '{
     "items": [
@@ -543,7 +543,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/orders \
+curl -X POST http://localhost:5000/api/orders \
   -H "Content-Type: application/json" \
   -d '{
     "userEmail": "customer@example.com",
@@ -625,7 +625,7 @@ GET {{baseUrl}}/api/orders/my?page=1&limit=10
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/orders/my?page=1&limit=10 \
+curl http://localhost:5000/api/orders/my?page=1&limit=10 \
   -b cookies.txt
 ```
 
@@ -642,7 +642,7 @@ GET {{baseUrl}}/api/orders/order123
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/orders/order123
+curl http://localhost:5000/api/orders/order123
 ```
 
 ---
@@ -658,7 +658,7 @@ PATCH {{baseUrl}}/api/orders/order123/cancel
 **cURL:**
 
 ```bash
-curl -X PATCH https://api.pickob.com/api/orders/order123/cancel \
+curl -X PATCH http://localhost:5000/api/orders/order123/cancel \
   -b cookies.txt
 ```
 
@@ -677,7 +677,7 @@ GET {{baseUrl}}/api/admin/dashboard-overview
 **cURL:**
 
 ```bash
-curl https://api.pickob.com/api/admin/dashboard-overview \
+curl http://localhost:5000/api/admin/dashboard-overview \
   -b admin_cookies.txt
 ```
 
@@ -735,7 +735,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/admin/categories \
+curl -X POST http://localhost:5000/api/admin/categories \
   -H "Content-Type: application/json" \
   -b admin_cookies.txt \
   -d '{
@@ -804,7 +804,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/admin/products \
+curl -X POST http://localhost:5000/api/admin/products \
   -H "Content-Type: application/json" \
   -b admin_cookies.txt \
   -d @product.json
@@ -841,7 +841,7 @@ DELETE {{baseUrl}}/api/admin/products/prod123
 **cURL:**
 
 ```bash
-curl -X DELETE https://api.pickob.com/api/admin/products/prod123 \
+curl -X DELETE http://localhost:5000/api/admin/products/prod123 \
   -b admin_cookies.txt
 ```
 
@@ -858,7 +858,7 @@ DELETE {{baseUrl}}/api/admin/products/prod123?force=true
 **cURL:**
 
 ```bash
-curl -X DELETE "https://api.pickob.com/api/admin/products/prod123?force=true" \
+curl -X DELETE "http://localhost:5000/api/admin/products/prod123?force=true" \
   -b admin_cookies.txt
 ```
 
@@ -875,7 +875,7 @@ GET {{baseUrl}}/api/admin/orders?page=1&limit=50&status=pending&paymentStatus=pa
 **cURL:**
 
 ```bash
-curl "https://api.pickob.com/api/admin/orders?page=1&limit=50&status=pending" \
+curl "http://localhost:5000/api/admin/orders?page=1&limit=50&status=pending" \
   -b admin_cookies.txt
 ```
 
@@ -909,7 +909,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X PUT https://api.pickob.com/api/admin/orders/order123/status \
+curl -X PUT http://localhost:5000/api/admin/orders/order123/status \
   -H "Content-Type: application/json" \
   -b admin_cookies.txt \
   -d '{"status": "confirmed"}'
@@ -988,7 +988,7 @@ Body (form-data):
 **cURL:**
 
 ```bash
-curl -X POST https://api.pickob.com/api/admin/upload \
+curl -X POST http://localhost:5000/api/admin/upload \
   -b admin_cookies.txt \
   -F "image=@/path/to/banner.jpg" \
   -F "folder=banners"
@@ -1007,7 +1007,7 @@ GET {{baseUrl}}/api/admin/media?folder=Pickob/products&next_cursor=abc123
 **cURL:**
 
 ```bash
-curl "https://api.pickob.com/api/admin/media?folder=Pickob/products" \
+curl "http://localhost:5000/api/admin/media?folder=Pickob/products" \
   -b admin_cookies.txt
 ```
 
@@ -1033,7 +1033,7 @@ Body:
 **cURL:**
 
 ```bash
-curl -X DELETE https://api.pickob.com/api/admin/media \
+curl -X DELETE http://localhost:5000/api/admin/media \
   -H "Content-Type: application/json" \
   -b admin_cookies.txt \
   -d '{
@@ -1242,7 +1242,7 @@ Body:
 Create environment in Postman with these variables:
 
 ```
-baseUrl: https://api.pickob.com
+baseUrl: http://localhost:5000
 adminEmail: admin@Pickob.com
 adminPassword: admin123
 testUserId: user123
@@ -1258,12 +1258,12 @@ Open browser console and test APIs directly:
 
 ```javascript
 // Test product listing
-fetch("https://api.pickob.com/api/products?page=1&limit=10")
+fetch("http://localhost:5000/api/products?page=1&limit=10")
   .then((r) => r.json())
   .then((data) => console.log(data));
 
 // Test user login
-fetch("https://api.pickob.com/api/auth/firebase-login", {
+fetch("http://localhost:5000/api/auth/firebase-login", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   credentials: "include",
@@ -1277,7 +1277,7 @@ fetch("https://api.pickob.com/api/auth/firebase-login", {
   .then((data) => console.log(data));
 
 // Test getting current user
-fetch("https://api.pickob.com/api/auth/me", {
+fetch("http://localhost:5000/api/auth/me", {
   credentials: "include",
 })
   .then((r) => r.json())
@@ -1293,7 +1293,7 @@ Create a test file `test-api.js`:
 ```javascript
 const axios = require("axios");
 
-const baseURL = "https://api.pickob.com";
+const baseURL = "http://localhost:5000";
 const api = axios.create({
   baseURL,
   withCredentials: true,

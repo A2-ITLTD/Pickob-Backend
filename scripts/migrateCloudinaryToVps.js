@@ -40,7 +40,7 @@ dotenv.config({ path: path.join(__dirname, "..", ".env") });
 const MONGODB_URI = process.env.MONGODB_URI || process.env.MONGO_URI;
 // Always the live VPS — this script's entire job is to populate it,
 // regardless of whatever BACKEND_URL your local .env happens to have.
-const API_BASE = "https://api.pickob.com";
+const API_BASE = "http://localhost:5000";
 const LIVE = process.argv.includes("--live");
 const ONLY = (process.argv.find((a) => a.startsWith("--only=")) || "")
   .replace("--only=", "")
