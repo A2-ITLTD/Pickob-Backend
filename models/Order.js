@@ -222,7 +222,7 @@ const OrderSchema = new mongoose.Schema({
   paymentNote: { type: String, default: null },
   valId: { type: String, default: null },
   paidAmount: { type: Number, default: null },
-  // Deadline of the 1-hour customer cancel/edit window for COD orders.
+  // Deadline of the 5-minute customer cancel/edit window for COD orders.
   // Orders do NOT auto-confirm; confirmation is always a manual admin action.
   confirmAfter: { type: Date, default: null },
   shipment: { type: ShipmentSchema, default: () => ({ trackingEvents: [] }) },

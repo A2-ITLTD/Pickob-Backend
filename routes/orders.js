@@ -50,11 +50,32 @@ const router = express.Router();
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:5000";
 const FRONTEND_URL = process.env.FRONTEND_ORIGIN || "http://localhost:3000";
+const ORDER_ACTION_WINDOW_MS = 5 * 60 * 1000;
 // Credentials are read lazily (inside each handler) so they are always
 // resolved after dotenv has populated process.env, regardless of ESM
 // module evaluation order.
 const getSSLCreds = () => [process.env.STORE_ID, process.env.STORE_PASSWORD];
 const is_live = process.env.IS_LIVE === "true";
+
+const getOrderActionDeadline = (order) => {
+  const createdAt = new Date(order?.createdAt).getTime();
+  const confirmAfter = order?.confirmAfter
+    ? new Date(order.confirmAfter).getTime()
+    : NaN;
+  const createdAtDeadline = Number.isFinite(createdAt)
+    ? createdAt + ORDER_ACTION_WINDOW_MS
+    : NaN;
+
+  if (Number.isFinite(createdAtDeadline) && Number.isFinite(confirmAfter)) {
+    return Math.min(createdAtDeadline, confirmAfter);
+  }
+  return Number.isFinite(createdAtDeadline) ? createdAtDeadline : confirmAfter;
+};
+
+const isOrderActionWindowOpen = (order) => {
+  const deadline = getOrderActionDeadline(order);
+  return Number.isFinite(deadline) && Date.now() < deadline;
+};
 
 // Dhaka city name variants (case-insensitive match)
 const DHAKA_NAMES = ["dhaka", "ঢাকা"];
@@ -108,7 +129,7 @@ const calcBaseShipping = async (sub, city, zone, area) => {
 /**
  * Check if user is eligible for a coupon
  */
-const checkCouponEligibility = async (coupon, userId, subtotal) => {
+const checkCouponEligibility = async (coupon, userId, couponEligibleSubtotal) => {
   // Check if coupon is active
   if (!coupon.isActive) {
     return { valid: false, error: "Coupon is not active." };
@@ -120,7 +141,10 @@ const checkCouponEligibility = async (coupon, userId, subtotal) => {
   }
 
   // Check minimum order amount
-  if (coupon.minOrderAmount > 0 && subtotal < coupon.minOrderAmount) {
+  if (
+    coupon.minOrderAmount > 0 &&
+    couponEligibleSubtotal < coupon.minOrderAmount
+  ) {
     return {
       valid: false,
       error: `Minimum order of ৳${coupon.minOrderAmount} required for coupon "${coupon.couponCode}".`,
@@ -205,7 +229,7 @@ const calculateCouponDiscount = (coupon, subtotal) => {
   // fixed
   return {
     type: "fixed",
-    value: coupon.discountValue,
+    value: Math.min(coupon.discountValue, subtotal),
     givesFreeShipping: false,
   };
 };
@@ -394,6 +418,17 @@ export const resolveAndQuote = async (
   }
 
   const subtotal = items.reduce((s, i) => s + i.price * i.quantity, 0);
+  const couponEligibleSubtotal = items.reduce((sum, item) => {
+    const product = productMap[item.productId.toString()];
+    return sum + (product?.coupon ? item.lineTotal : 0);
+  }, 0);
+  const couponExcludedProductNames = [
+    ...new Set(
+      items
+        .filter((item) => !productMap[item.productId.toString()]?.coupon)
+        .map((item) => item.title),
+    ),
+  ];
 
   // If any cart item has product-level free shipping, shipping is always 0
   const hasFreeShipping = items.some(
@@ -423,6 +458,11 @@ export const resolveAndQuote = async (
 
   // Process each coupon code
   for (const code of codes) {
+    if (!resolvedUserId) {
+      couponErrors.push({ code, error: "Please login to use coupons." });
+      continue;
+    }
+
     // Find coupon in database
     const coupon = await Discount.findOne({
       couponCode: code.toUpperCase(),
@@ -434,11 +474,19 @@ export const resolveAndQuote = async (
       continue;
     }
 
-    // Check eligibility
+    if (couponEligibleSubtotal <= 0) {
+      couponErrors.push({
+        code,
+        error: "This coupon cannot be applied to the products in your cart.",
+      });
+      continue;
+    }
+
+    // Coupon minimum-order requirements use only coupon-enabled products.
     const eligibility = await checkCouponEligibility(
       coupon,
       resolvedUserId,
-      subtotal,
+      couponEligibleSubtotal,
     );
     if (!eligibility.valid) {
       couponErrors.push({ code, error: eligibility.error });
@@ -462,7 +510,23 @@ export const resolveAndQuote = async (
     }
 
     // Calculate discount
-    const discountResult = calculateCouponDiscount(coupon, subtotal);
+    const discountResult = calculateCouponDiscount(
+      coupon,
+      couponEligibleSubtotal,
+    );
+    if (!discountResult.givesFreeShipping) {
+      discountResult.value = Math.min(
+        discountResult.value,
+        Math.max(0, couponEligibleSubtotal - totalCouponDiscount),
+      );
+      if (discountResult.value <= 0) {
+        couponErrors.push({
+          code,
+          error: "The eligible products in your cart are already discounted.",
+        });
+        continue;
+      }
+    }
 
     if (discountResult.givesFreeShipping) {
       couponGivesFreeShip = true;
@@ -528,6 +592,8 @@ export const resolveAndQuote = async (
   return {
     items,
     subtotal,
+    couponEligibleSubtotal,
+    couponExcludedProductNames,
     baseShipping,
     shipping,
     autoDiscount: 0, // No more auto discount - all discounts come from coupons
@@ -953,13 +1019,13 @@ router.post("/", orderLimiter, async (req, res) => {
         "",
       deviceId: deviceId || "",
       userAgent: req.headers["user-agent"] || "",
-      // COD / manual mobile-banking orders get a 1-hour cancel/edit window.
+      // COD / manual mobile-banking orders get a 5-minute customer edit/cancel window.
       // Orders do NOT auto-confirm — status stays "pending" until an authorized
       // admin/moderator manually confirms it.
       confirmAfter: ["cash-on-delivery", "bkash", "nagad", "rocket"].includes(
         paymentMethod,
       )
-        ? new Date(Date.now() + 1 * 60 * 60 * 1000)
+        ? new Date(Date.now() + ORDER_ACTION_WINDOW_MS)
         : null,
     });
 
@@ -1747,7 +1813,7 @@ router.get("/:id", async (req, res) => {
 });
 
 // ── PATCH /api/orders/:id/cancel ─────────────────────────────────────────────
-// Cancel a COD order within 1 hour of creation. Requires a reason (min 5 chars).
+// Cancel a COD order within 5 minutes of creation. Requires a reason (min 5 chars).
 router.patch("/:id/cancel", async (req, res) => {
   try {
     const identity = await getRequesterIdentity(req);
@@ -1771,10 +1837,10 @@ router.patch("/:id/cancel", async (req, res) => {
         error: `Order is already ${order.status} and cannot be cancelled.`,
       });
     }
-    if (order.confirmAfter && new Date() > order.confirmAfter) {
+    if (!isOrderActionWindowOpen(order)) {
       return res
         .status(400)
-        .json({ error: "The 1-hour cancellation window has passed." });
+        .json({ error: "The 5-minute cancellation window has passed." });
     }
 
     const reason = (req.body?.reason || "").trim();
@@ -1808,7 +1874,7 @@ router.patch("/:id/cancel", async (req, res) => {
 });
 
 // ── PATCH /api/orders/:id/edit ────────────────────────────────────────────────
-// Edit the delivery note / address of a pending COD order within 30 minutes.
+// Edit a pending order during its 5-minute customer action window.
 router.patch("/:id/edit", async (req, res) => {
   try {
     const identity = await getRequesterIdentity(req);
@@ -1827,10 +1893,10 @@ router.patch("/:id/edit", async (req, res) => {
         error: `Order is already ${order.status} and cannot be edited.`,
       });
     }
-    if (order.confirmAfter && new Date() > order.confirmAfter) {
+    if (!isOrderActionWindowOpen(order)) {
       return res
         .status(400)
-        .json({ error: "The 1-hour edit window has passed." });
+        .json({ error: "The 5-minute edit window has passed." });
     }
 
     const { note, address, phone, billingDetails, items, addItems } =
@@ -2040,10 +2106,15 @@ router.patch("/:id/switch-to-cod", async (req, res) => {
         .status(400)
         .json({ error: "Only pending orders can be switched." });
     }
+    if (!isOrderActionWindowOpen(order)) {
+      return res
+        .status(400)
+        .json({ error: "The 5-minute order change window has passed." });
+    }
     order.paymentMethod = "cash-on-delivery";
     order.paymentStatus = "cod";
     order.paymentNote = "Switched to COD by customer on payment page.";
-    order.confirmAfter = new Date(Date.now() + 1 * 60 * 60 * 1000);
+    order.confirmAfter = new Date(getOrderActionDeadline(order));
     await order.save();
     res.json({ ok: true });
   } catch (err) {

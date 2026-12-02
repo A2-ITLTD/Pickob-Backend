@@ -122,7 +122,7 @@ router.get('/', async (req, res) => {
   try {
     const userId = getUserId(req);
     const subtotal = parseFloat(req.query.subtotal) || 0;
-    
+
     // Get user doc if logged in
     let userDoc = null;
     let isFirstOrder = true;
@@ -234,6 +234,10 @@ router.get('/progress', async (req, res) => {
   try {
     const userId = getUserId(req);
     const subtotal = parseFloat(req.query.subtotal) || 0;
+    const couponEligibleSubtotal =
+      req.query.couponSubtotal === undefined
+        ? subtotal
+        : parseFloat(req.query.couponSubtotal) || 0;
 
     // Get user info
     let userDoc = null;
@@ -252,7 +256,7 @@ router.get('/progress', async (req, res) => {
     const coupons = await Discount.find({
       isActive: true,
       couponCode: { $ne: '', $exists: true },
-      minOrderAmount: { $gt: subtotal }, // Only get coupons we haven't reached yet
+      minOrderAmount: { $gt: couponEligibleSubtotal }, // Only get coupons we haven't reached yet
       $or: [
         { expiresAt: null },
         { expiresAt: { $gt: new Date() } },
@@ -266,7 +270,7 @@ router.get('/progress', async (req, res) => {
       if (coupon.isNewUserOnly && !isNewUser) continue;
       if (coupon.isFirstOrderOnly && !isFirstOrder) continue;
 
-      const remaining = coupon.minOrderAmount - subtotal;
+      const remaining = coupon.minOrderAmount - couponEligibleSubtotal;
       const savings = calculatePotentialSavings(coupon, coupon.minOrderAmount);
 
       progressItems.push({
@@ -300,6 +304,7 @@ router.get('/progress', async (req, res) => {
 
     res.json({
       subtotal,
+      couponSubtotal: couponEligibleSubtotal,
       progressItems,
       isLoggedIn: !!userId,
       isFirstOrder,

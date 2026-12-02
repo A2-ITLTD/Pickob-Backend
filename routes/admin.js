@@ -1134,7 +1134,15 @@ router.get(
   requirePermission("catalog"),
   async (req, res) => {
     try {
-      const { page = 1, limit = 20, q, categoryId, status, trashed } = req.query;
+      const {
+        page = 1,
+        limit = 20,
+        q,
+        categoryId,
+        status,
+        couponStatus,
+        trashed,
+      } = req.query;
       const skip = (Math.max(1, page) - 1) * limit;
       const filter = {};
 
@@ -1145,6 +1153,11 @@ router.get(
 
       if (status) {
         filter.status = status;
+      }
+      if (couponStatus === "enabled") {
+        filter.coupon = true;
+      } else if (couponStatus === "disabled") {
+        filter.coupon = { $ne: true };
       }
       // No status param = show all statuses (admin dashboard should see everything)
 
@@ -1543,6 +1556,52 @@ router.get(
       res.json({
         product: canSeeBuyingPrice(req.admin) ? p : stripBuyingPrice(p),
       });
+    } catch (err) {
+      res.status(500).json({ error: "Server error" });
+    }
+  },
+);
+
+router.patch(
+  "/products/:id/coupon",
+  requireAdmin,
+  requirePermission("catalog"),
+  async (req, res) => {
+    try {
+      if (typeof req.body?.coupon !== "boolean") {
+        return res.status(400).json({ error: "coupon must be a boolean" });
+      }
+
+      const existing = await Product.findById(req.params.id);
+      if (!existing) return res.status(404).json({ error: "Not found" });
+
+      const editorName =
+        req.admin.name || req.admin.email?.split("@")[0] || "Admin";
+      const prevTrail = Array.isArray(existing.auditTrail)
+        ? existing.auditTrail.map((entry) => ({
+            name: entry.name,
+            action: entry.action,
+            at: entry.at,
+          }))
+        : [];
+      const createdEntry = prevTrail.find((entry) => entry.action === "created");
+      const edits = prevTrail.filter((entry) => entry.action === "edited");
+      edits.push({ name: editorName, action: "edited", at: new Date() });
+      const auditTrail = [
+        ...(createdEntry ? [createdEntry] : []),
+        ...edits.slice(-4),
+      ].slice(-5);
+
+      const product = await Product.findByIdAndUpdate(
+        req.params.id,
+        { $set: { coupon: req.body.coupon, auditTrail } },
+        { returnDocument: "after", runValidators: true },
+      );
+      if (!product) return res.status(404).json({ error: "Not found" });
+
+      clearProductsCache();
+      clearProductCache(req.params.id);
+      res.json({ ok: true, product: { _id: product._id, coupon: product.coupon } });
     } catch (err) {
       res.status(500).json({ error: "Server error" });
     }
