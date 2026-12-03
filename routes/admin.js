@@ -17,6 +17,8 @@ import {
 } from "../lib/localUpload.js";
 import Admin from "../models/Admin.js";
 import User from "../models/User.js";
+import Category from "../models/Category.js";
+import SpecialCollectionSettings from "../models/SpecialCollectionSettings.js";
 import CheckoutSession from "../models/CheckoutSession.js";
 import CustomerTag from "../models/CustomerTag.js";
 import DeliveryCharge from "../models/DeliveryCharge.js";
@@ -40,6 +42,7 @@ import {
   sanitizePermissions,
   hasPermission,
 } from "../lib/permissions.js";
+import { serializeSpecialCollectionSettings } from "../lib/specialCollectionSettings.js";
 import categoryRoutes from "./category.js";
 import {
   verifyIndex,
@@ -99,6 +102,338 @@ import {
 
 const router = express.Router();
 const SALT_ROUNDS = 12; // Increased from 10 for better security
+const SPECIAL_COLLECTION_KEY = "special-collection";
+const SPECIAL_COLLECTION_FIXED_SECTIONS = [
+  "section1",
+  "section2",
+  "section3",
+  "section4",
+];
+
+function badSpecialCollectionRequest(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+function readSpecialCollectionText(value, field, maxLength = 500) {
+  if (typeof value !== "string") {
+    throw badSpecialCollectionRequest(`${field} must be a string.`);
+  }
+  const normalized = value.trim();
+  if (normalized.length > maxLength) {
+    throw badSpecialCollectionRequest(`${field} is too long.`);
+  }
+  return normalized;
+}
+
+function readSpecialCollectionUrl(value, field, { allowRelative = false } = {}) {
+  const normalized = readSpecialCollectionText(value ?? "", field, 2048);
+  if (!normalized) return "";
+  if (allowRelative && normalized.startsWith("/") && !normalized.startsWith("//")) {
+    return normalized;
+  }
+  try {
+    const url = new URL(normalized);
+    if (url.protocol === "https:" || url.protocol === "http:") return normalized;
+  } catch {
+    // The value is rejected below with a field-specific message.
+  }
+  throw badSpecialCollectionRequest(`${field} must be an HTTP(S) URL.`);
+}
+
+function readSpecialCollectionProductIds(values, field) {
+  if (!Array.isArray(values)) {
+    throw badSpecialCollectionRequest(`${field} must be a list.`);
+  }
+  return values.map((value) => {
+    const id = String(
+      typeof value === "string" ? value : value?._id || value?.id || "",
+    );
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw badSpecialCollectionRequest(`${field} contains an invalid product.`);
+    }
+    return new mongoose.Types.ObjectId(id);
+  });
+}
+
+async function normalizeSpecialCollectionSettings(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw badSpecialCollectionRequest("Settings object is required.");
+  }
+
+  const customSections = payload.additionalProductSections;
+  if (!Array.isArray(customSections)) {
+    throw badSpecialCollectionRequest(
+      "Additional product sections must be a list.",
+    );
+  }
+
+  const seenCustomIds = new Set();
+  const additionalProductSections = customSections.map((section, index) => {
+    const id = readSpecialCollectionText(
+      section?.id,
+      `Additional section ${index + 1} ID`,
+      100,
+    );
+    if (!/^[A-Za-z0-9_.-]+$/.test(id) || seenCustomIds.has(id)) {
+      throw badSpecialCollectionRequest(
+        `Additional section ${index + 1} has an invalid or duplicate ID.`,
+      );
+    }
+    seenCustomIds.add(id);
+    const title = readSpecialCollectionText(
+      section.title,
+      `Additional section ${index + 1} name`,
+      120,
+    );
+    if (!title) {
+      throw badSpecialCollectionRequest(
+        `Enter a name for additional section ${index + 1}.`,
+      );
+    }
+    if (typeof section.enabled !== "boolean") {
+      throw badSpecialCollectionRequest(
+        `Additional section ${index + 1} enabled status is invalid.`,
+      );
+    }
+    return {
+      id,
+      title,
+      enabled: section.enabled,
+      productIds: readSpecialCollectionProductIds(
+        section.products,
+        `Products in additional section ${index + 1}`,
+      ),
+    };
+  });
+
+  const sectionOrder = payload.sectionOrder;
+  const expectedSectionIds = [
+    ...SPECIAL_COLLECTION_FIXED_SECTIONS,
+    ...additionalProductSections.map((section) => section.id),
+  ];
+  if (
+    !Array.isArray(sectionOrder) ||
+    sectionOrder.length !== expectedSectionIds.length ||
+    new Set(sectionOrder).size !== sectionOrder.length ||
+    expectedSectionIds.some((id) => !sectionOrder.includes(id))
+  ) {
+    throw badSpecialCollectionRequest(
+      "Section order must include each configured section exactly once.",
+    );
+  }
+
+  for (const key of SPECIAL_COLLECTION_FIXED_SECTIONS) {
+    if (typeof payload[`${key}Enabled`] !== "boolean") {
+      throw badSpecialCollectionRequest(`${key} enabled status is invalid.`);
+    }
+  }
+
+  const bannerItems = payload.banners?.items;
+  if (!Array.isArray(bannerItems)) {
+    throw badSpecialCollectionRequest("Banner images must be a list.");
+  }
+  const bannerIds = new Set();
+  const banners = {
+    items: bannerItems.map((banner, index) => {
+      const id = readSpecialCollectionText(
+        banner?.id,
+        `Banner ${index + 1} ID`,
+        100,
+      );
+      if (!/^[A-Za-z0-9_.-]+$/.test(id) || bannerIds.has(id)) {
+        throw badSpecialCollectionRequest(
+          `Banner ${index + 1} has an invalid or duplicate ID.`,
+        );
+      }
+      bannerIds.add(id);
+      return {
+        id,
+        imageUrl: readSpecialCollectionUrl(
+          banner.imageUrl,
+          `Banner ${index + 1} image`,
+          { allowRelative: true },
+        ),
+      };
+    }),
+  };
+
+  const categories = payload.categories?.categoryIds;
+  if (!Array.isArray(categories)) {
+    throw badSpecialCollectionRequest("Category selection must be a list.");
+  }
+  const categoryIds = categories.map((id) => {
+    const value = String(id);
+    if (!mongoose.Types.ObjectId.isValid(value)) {
+      throw badSpecialCollectionRequest("Category selection contains an invalid ID.");
+    }
+    return new mongoose.Types.ObjectId(value);
+  });
+
+  const flashSale = payload.flashSale;
+  if (!flashSale || typeof flashSale.timerEnabled !== "boolean") {
+    throw badSpecialCollectionRequest("Flash sale settings are invalid.");
+  }
+  let endsAt = null;
+  if (flashSale.endsAt) {
+    const parsedDate = new Date(flashSale.endsAt);
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw badSpecialCollectionRequest(
+        "Choose a valid flash-sale end time.",
+      );
+    }
+    endsAt = parsedDate;
+  } else if (flashSale.timerEnabled) {
+    throw badSpecialCollectionRequest(
+      "Choose an end time when the flash-sale timer is enabled.",
+    );
+  }
+
+  const leftImageCards = payload.leftFeature?.imageCards;
+  if (!Array.isArray(leftImageCards) || leftImageCards.length !== 3) {
+    throw badSpecialCollectionRequest(
+      "Exactly three left-side image cards are required.",
+    );
+  }
+  const leftCardIds = new Set();
+  const imageCards = leftImageCards.map((card, index) => {
+    const id = readSpecialCollectionText(
+      card?.id,
+      `Left-side image ${index + 1} ID`,
+      100,
+    );
+    if (!/^[A-Za-z0-9_.-]+$/.test(id) || leftCardIds.has(id)) {
+      throw badSpecialCollectionRequest(
+        `Left-side image ${index + 1} has an invalid or duplicate ID.`,
+      );
+    }
+    leftCardIds.add(id);
+    return {
+      id,
+      imageUrl: readSpecialCollectionUrl(
+        card.imageUrl,
+        `Left-side image ${index + 1}`,
+        { allowRelative: true },
+      ),
+      buttonName: readSpecialCollectionText(
+        card.buttonName ?? "",
+        `Left-side image ${index + 1} button name`,
+        100,
+      ),
+      link: readSpecialCollectionUrl(
+        card.link ?? "",
+        `Left-side image ${index + 1} button link`,
+        { allowRelative: true },
+      ),
+    };
+  });
+
+  const settings = {
+    sectionOrder,
+    section1Enabled: payload.section1Enabled,
+    section2Enabled: payload.section2Enabled,
+    section3Enabled: payload.section3Enabled,
+    section4Enabled: payload.section4Enabled,
+    banners,
+    leftFeature: {
+      imageCards,
+      title: readSpecialCollectionText(
+        payload.leftFeature?.title ?? "",
+        "Left-side product heading",
+        120,
+      ),
+      productIds: readSpecialCollectionProductIds(
+        payload.leftFeature?.products,
+        "Left-side products",
+      ),
+    },
+    categories: { categoryIds },
+    flashSale: {
+      title: readSpecialCollectionText(
+        flashSale.title,
+        "Flash-sale heading",
+        120,
+      ),
+      timerEnabled: flashSale.timerEnabled,
+      endsAt,
+      productIds: readSpecialCollectionProductIds(
+        flashSale.products,
+        "Flash-sale products",
+      ),
+    },
+    flashSaleBanner: {
+      imageUrl: readSpecialCollectionUrl(
+        payload.flashSaleBanner?.imageUrl,
+        "Flash-sale banner image",
+        { allowRelative: true },
+      ),
+    },
+    latestProducts: {
+      title: readSpecialCollectionText(
+        payload.latestProducts?.title,
+        "Latest-products heading",
+        120,
+      ),
+      productIds: readSpecialCollectionProductIds(
+        payload.latestProducts?.products,
+        "Latest products",
+      ),
+    },
+    finalProducts: {
+      title: readSpecialCollectionText(
+        payload.finalProducts?.title,
+        "Final section heading",
+        120,
+      ),
+      productIds: readSpecialCollectionProductIds(
+        payload.finalProducts?.products,
+        "Final-section products",
+      ),
+    },
+    additionalProductSections,
+  };
+
+  const productIds = [
+    ...settings.leftFeature.productIds,
+    ...settings.flashSale.productIds,
+    ...settings.latestProducts.productIds,
+    ...settings.finalProducts.productIds,
+    ...additionalProductSections.flatMap((section) => section.productIds),
+  ];
+  const uniqueProductIds = [...new Set(productIds.map(String))];
+  if (uniqueProductIds.length) {
+    const products = await Product.find({
+      _id: { $in: uniqueProductIds },
+      deletedAt: null,
+      status: "published",
+    })
+      .select("_id")
+      .lean();
+    if (products.length !== uniqueProductIds.length) {
+      throw badSpecialCollectionRequest(
+        "One or more selected products are no longer published.",
+      );
+    }
+  }
+
+  if (categoryIds.length) {
+    const validCategories = await Category.find({
+      _id: { $in: categoryIds },
+      isActive: true,
+      $or: [{ parent: null }, { parent: { $exists: false } }],
+    })
+      .select("_id")
+      .lean();
+    if (validCategories.length !== categoryIds.length) {
+      throw badSpecialCollectionRequest(
+        "Only active top-level categories can be selected.",
+      );
+    }
+  }
+
+  return settings;
+}
 
 // Permanently hidden admins. These accounts stay fully functional (login + full
 // access) but are ALWAYS excluded from the admins management UI and can never be
@@ -331,6 +666,33 @@ router.post(
   },
 );
 
+router.post(
+  "/special-collection-upload",
+  requireAdmin,
+  requirePermission("content.special_collections"),
+  upload.single("file"),
+  async (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({ error: "No image file uploaded." });
+    }
+    if (!req.file.mimetype?.startsWith("image/")) {
+      return res.status(400).json({ error: "Only image files are supported." });
+    }
+
+    try {
+      const asset = await processAndSaveImage(
+        req.file.buffer,
+        req.file.mimetype,
+        "Pickob/special-collection",
+      );
+      res.json({ ok: true, asset });
+    } catch (error) {
+      console.error("Failed to upload special collection image:", error);
+      res.status(500).json({ error: "Could not upload image." });
+    }
+  },
+);
+
 // Category routes moved to `routes/category.js`
 router.use("/categories", categoryRoutes);
 
@@ -488,6 +850,57 @@ router.get("/custom-code", async (req, res) => {
     res.json({ headerCode: "", bodyCode: "", footerCode: "" });
   }
 });
+
+router.get(
+  "/special-collection-settings",
+  requireAdmin,
+  requirePermission("content.special_collections"),
+  async (req, res) => {
+    try {
+      const document = await SpecialCollectionSettings.findOne({
+        key: SPECIAL_COLLECTION_KEY,
+      });
+      const settings = document
+        ? await serializeSpecialCollectionSettings(document)
+        : null;
+      res.json({ settings });
+    } catch (error) {
+      console.error("Failed to load special collection settings:", error);
+      res.status(500).json({ error: "Could not load special collection settings." });
+    }
+  },
+);
+
+router.put(
+  "/special-collection-settings",
+  requireAdmin,
+  requirePermission("content.special_collections"),
+  async (req, res) => {
+    try {
+      const settingsPayload = await normalizeSpecialCollectionSettings(
+        req.body,
+      );
+      const document = await SpecialCollectionSettings.findOneAndUpdate(
+        { key: SPECIAL_COLLECTION_KEY },
+        { $set: settingsPayload },
+        {
+          upsert: true,
+          returnDocument: "after",
+          runValidators: true,
+          setDefaultsOnInsert: true,
+        },
+      );
+      const settings = await serializeSpecialCollectionSettings(document);
+      res.json({ ok: true, settings });
+    } catch (error) {
+      if (error.statusCode === 400 || error.name === "ValidationError") {
+        return res.status(400).json({ error: error.message });
+      }
+      console.error("Failed to save special collection settings:", error);
+      res.status(500).json({ error: "Could not save special collection settings." });
+    }
+  },
+);
 
 // Settings (admin area)
 router.get("/settings", requireAdmin, async (req, res) => {
@@ -5574,7 +5987,7 @@ router.get("/couriers/booking-options", requireAdmin, async (req, res) => {
 router.get(
   "/rewards",
   requireAdmin,
-  requirePermission("catalog"),
+  requirePermission("products.rewards"),
   async (req, res) => {
     try {
       const users = await User.find({ rewardPointsBalance: { $gt: 0 } })
