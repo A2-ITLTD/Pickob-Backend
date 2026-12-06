@@ -238,6 +238,16 @@ const OrderSchema = new mongoose.Schema({
   rewardPointsEarned: { type: Number, default: 0 },
   rewardPointsRedeemed: { type: Number, default: 0 },
   rewardPointsDiscount: { type: Number, default: 0 },
+  rewardPointsRedemptionAllocations: {
+    type: [
+      {
+        lotId: { type: mongoose.Schema.Types.ObjectId, ref: "RewardPointLot" },
+        points: { type: Number, min: 0 },
+      },
+    ],
+    default: [],
+  },
+  rewardPointsRefunded: { type: Boolean, default: false },
   rewardPointsCredited: { type: Boolean, default: false },
   rewardPointsCreditedAt: { type: Date, default: null },
   statusHistory: { type: [StatusHistorySchema], default: [] },

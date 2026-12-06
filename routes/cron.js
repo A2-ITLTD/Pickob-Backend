@@ -118,4 +118,15 @@ router.all("/shipment-sync", async (req, res) => {
   }
 });
 
+router.all("/reward-points-expiry", async (req, res) => {
+  try {
+    const { expireRewardPointsBatch } = await import("../lib/rewards.js");
+    const result = await expireRewardPointsBatch();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    logger.error({ err }, "Reward points expiry cron failed");
+    res.status(500).json({ error: "Could not expire reward points." });
+  }
+});
+
 export default router;

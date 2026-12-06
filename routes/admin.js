@@ -87,9 +87,12 @@ import {
   creditOrderRewardPoints,
   POINTS_PER_TK,
   pointsToTk,
+  getRewardSettings,
+  refundOrderRewardPoints,
   enrichOrderItemsWithRewardPoints,
   calcItemsRewardPoints,
 } from "../lib/rewards.js";
+import RewardSettings from "../models/RewardSettings.js";
 import {
   appendAdminTrackingEvent,
   appendManualTrackingEvent,
@@ -5855,6 +5858,13 @@ router.put(
       });
       if (status === "delivered") {
         await creditOrderRewardPoints(order);
+      } else if (
+        ["cancelled", "failed"].includes(status) &&
+        order.userId &&
+        order.rewardPointsRedeemed > 0 &&
+        !order.rewardPointsRefunded
+      ) {
+        await refundOrderRewardPoints(order);
       }
       await order.save();
       if (status === "cancelled") {
@@ -5990,6 +6000,7 @@ router.get(
   requirePermission("products.rewards"),
   async (req, res) => {
     try {
+      const settings = await getRewardSettings();
       const users = await User.find({ rewardPointsBalance: { $gt: 0 } })
         .select("name email rewardPointsBalance createdAt")
         .sort({ rewardPointsBalance: -1 })
@@ -6018,7 +6029,7 @@ router.get(
           status: order.status,
           createdAt: order.createdAt,
           rewardPointsEarned:
-            order.rewardPointsEarned || calcItemsRewardPoints(items),
+            order.rewardPointsEarned ?? calcItemsRewardPoints(items),
           rewardPointsRedeemed: order.rewardPointsRedeemed || 0,
           rewardPointsDiscount: order.rewardPointsDiscount || 0,
           credited: Boolean(order.rewardPointsCredited),
@@ -6040,11 +6051,12 @@ router.get(
       );
 
       res.json({
-        pointsPerTk: POINTS_PER_TK,
+        settings,
+        pointsPerTk: settings.pointsPerTk || POINTS_PER_TK,
         stats: {
           usersWithBalance: users.length,
           totalBalance,
-          totalBalanceTk: pointsToTk(totalBalance),
+          totalBalanceTk: pointsToTk(totalBalance, settings.pointsPerTk),
           totalEarned,
           totalRedeemed,
           ordersWithRewards: orderRows.length,
@@ -6054,6 +6066,58 @@ router.get(
       });
     } catch (err) {
       res.status(500).json({ error: "Server error" });
+    }
+  },
+);
+
+router.put(
+  "/rewards/settings",
+  requireAdmin,
+  requirePermission("products.rewards"),
+  async (req, res) => {
+    try {
+      const input = req.body || {};
+      const booleanFields = [
+        "enabled",
+        "registrationPointsEnabled",
+        "expiryEnabled",
+      ];
+      const numericRules = {
+        registrationPoints: { min: 0 },
+        purchaseRewardPercentage: { min: 0 },
+        minPointsForRedemption: { min: 1 },
+        pointsPerTk: { min: 1 },
+        maxDiscountPerOrder: { min: 0 },
+        validityDays: { min: 1 },
+      };
+
+      for (const field of booleanFields) {
+        if (typeof input[field] !== "boolean") {
+          return res.status(400).json({ error: `Invalid ${field} setting.` });
+        }
+      }
+
+      const settings = { key: "default" };
+      for (const [field, { min }] of Object.entries(numericRules)) {
+        const value = Number(input[field]);
+        if (!Number.isFinite(value) || value < min) {
+          return res.status(400).json({ error: `Invalid ${field} setting.` });
+        }
+        settings[field] = value;
+      }
+      Object.assign(settings, Object.fromEntries(
+        booleanFields.map((field) => [field, input[field]]),
+      ));
+
+      const saved = await RewardSettings.findOneAndUpdate(
+        { key: "default" },
+        { $set: settings },
+        { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
+      ).lean();
+      res.json({ ok: true, settings: saved });
+    } catch (error) {
+      console.error("Failed to save reward settings:", error);
+      res.status(500).json({ error: "Could not save reward settings." });
     }
   },
 );

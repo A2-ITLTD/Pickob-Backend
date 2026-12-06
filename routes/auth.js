@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Admin from '../models/Admin.js';
 import { resolveIndex } from '../lib/barcodeIndex.js';
+import { getRewardSettings, grantRewardPoints } from '../lib/rewards.js';
 
 const router = express.Router();
 
@@ -30,7 +31,32 @@ router.post('/firebase-login', async (req, res) => {
       isVerified: true
     };
 
-    const user = await User.findOneAndUpdate({ email }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }).populate('tags');
+    const userResult = await User.findOneAndUpdate(
+      { email },
+      update,
+      {
+        upsert: true,
+        returnDocument: 'after',
+        setDefaultsOnInsert: true,
+        includeResultMetadata: true,
+      },
+    ).populate('tags');
+    const user = userResult.value;
+    if (userResult.lastErrorObject?.upserted) {
+      const rewardSettings = await getRewardSettings();
+      if (
+        rewardSettings.enabled &&
+        rewardSettings.registrationPointsEnabled &&
+        rewardSettings.registrationPoints > 0
+      ) {
+        await grantRewardPoints(
+          user._id,
+          rewardSettings.registrationPoints,
+          "registration",
+          String(user._id),
+        );
+      }
+    }
 
     const token = createToken(user);
     // SameSite=none + Secure required for cross-origin cookie (Vercel frontend ↔ Render backend)

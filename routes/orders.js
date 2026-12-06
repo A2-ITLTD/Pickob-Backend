@@ -37,13 +37,14 @@ import {
 } from "../lib/orderLookup.js";
 import { applyOrderStatusChange } from "../lib/orderStatus.js";
 import {
-  POINTS_PER_TK,
-  calcItemsRewardPoints,
-  calcLineRewardPoints,
   deductUserRewardPoints,
   refundUserRewardPoints,
+  refundOrderRewardPoints,
   creditOrderRewardPoints,
   resolveRedeemablePoints,
+  getRewardSettings,
+  getAvailableRewardPoints,
+  calcPurchaseRewardPoints,
 } from "../lib/rewards.js";
 
 const router = express.Router();
@@ -559,22 +560,28 @@ export const resolveAndQuote = async (
   const shipping = couponGivesFreeShip ? 0 : baseShipping;
   const discount = totalCouponDiscount;
   const prePointsTotal = Math.max(0, subtotal + shipping - discount);
-  const rewardPointsEarned = calcItemsRewardPoints(items);
+  const rewardSettings = await getRewardSettings();
+  const rewardPointsEarned = rewardSettings.enabled && resolvedUserId
+    ? calcPurchaseRewardPoints(subtotal, rewardSettings.purchaseRewardPercentage)
+    : 0;
 
   let availablePoints = 0;
   let pointsRedeemed = 0;
   let pointsDiscount = 0;
 
   if (resolvedUserId) {
-    const userDoc = await User.findById(resolvedUserId)
-      .select("rewardPointsBalance")
-      .lean();
-    availablePoints = userDoc?.rewardPointsBalance || 0;
-    if (pointsToRedeem > 0) {
+    availablePoints = await getAvailableRewardPoints(resolvedUserId);
+    if (
+      rewardSettings.enabled &&
+      pointsToRedeem > 0 &&
+      availablePoints >= rewardSettings.minPointsForRedemption
+    ) {
       const redeem = resolveRedeemablePoints(
         pointsToRedeem,
         availablePoints,
-        prePointsTotal,
+        Math.min(prePointsTotal, rewardSettings.maxDiscountPerOrder),
+        rewardSettings.pointsPerTk,
+        rewardSettings.minPointsForRedemption,
       );
       pointsRedeemed = redeem.pointsRedeemed;
       pointsDiscount = redeem.pointsDiscount;
@@ -610,7 +617,11 @@ export const resolveAndQuote = async (
     availablePoints,
     pointsRedeemed,
     pointsDiscount,
-    pointsPerTk: POINTS_PER_TK,
+    pointsPerTk: rewardSettings.pointsPerTk,
+    purchaseRewardPercentage: rewardSettings.purchaseRewardPercentage,
+    minPointsForRedemption: rewardSettings.minPointsForRedemption,
+    maxDiscountPerOrder: rewardSettings.maxDiscountPerOrder,
+    rewardsEnabled: rewardSettings.enabled,
   };
 };
 
@@ -1055,7 +1066,24 @@ router.post("/", orderLimiter, async (req, res) => {
     }
 
     if (resolvedUserId && pointsRedeemed > 0) {
-      await deductUserRewardPoints(resolvedUserId, pointsRedeemed);
+      let allocations = [];
+      let pointsDeducted = false;
+      try {
+        allocations = await deductUserRewardPoints(resolvedUserId, pointsRedeemed);
+        pointsDeducted = true;
+        order.rewardPointsRedemptionAllocations = allocations;
+        await order.save();
+      } catch (error) {
+        if (pointsDeducted) {
+          await refundUserRewardPoints(
+            resolvedUserId,
+            pointsRedeemed,
+            allocations,
+          );
+        }
+        await Order.deleteOne({ _id: order._id });
+        throw error;
+      }
     }
 
     // Track coupon usage
@@ -1858,8 +1886,13 @@ router.patch("/:id/cancel", async (req, res) => {
     order.updatedAt = new Date();
     await order.save();
 
-    if (order.userId && order.rewardPointsRedeemed > 0) {
-      await refundUserRewardPoints(order.userId, order.rewardPointsRedeemed);
+    if (
+      order.userId &&
+      order.rewardPointsRedeemed > 0 &&
+      !order.rewardPointsRefunded
+    ) {
+      await refundOrderRewardPoints(order);
+      await order.save();
     }
 
     await sendOrderCancelledEmail(order, {
