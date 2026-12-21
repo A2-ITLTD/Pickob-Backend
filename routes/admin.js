@@ -83,6 +83,7 @@ import {
   summarizeOrdersForList,
 } from "../lib/customerAnalytics.js";
 import { fetchLifetimeCourierStats } from "../lib/courierFraudCheck.js";
+import { releaseOrderStock } from "../lib/orderInventory.js";
 import {
   creditOrderRewardPoints,
   POINTS_PER_TK,
@@ -1959,6 +1960,29 @@ router.post(
 );
 
 router.get(
+  "/products/:id/stock",
+  requireAdmin,
+  requirePermission("catalog"),
+  async (req, res) => {
+    try {
+      const product = await Product.findById(req.params.id)
+        .select("inventory variants")
+        .lean();
+      if (!product) return res.status(404).json({ error: "Not found" });
+      res.json({
+        inventory: Number(product.inventory) || 0,
+        variants: (product.variants || []).map((variant) => ({
+          _id: String(variant._id),
+          inventory: Number(variant.inventory) || 0,
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: "Server error" });
+    }
+  },
+);
+
+router.get(
   "/products/:id",
   requireAdmin,
   requirePermission("catalog"),
@@ -2065,11 +2089,33 @@ router.put(
       const existing = await Product.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: "Not found" });
 
+      // Background editor saves carry a stale snapshot by design. Preserve the
+      // live stock values so they cannot overwrite an order's stock update.
+      const isAutoSave =
+        req.get("X-Auto-Save") === "true" || req.query.autoSave === "true";
+      if (isAutoSave) {
+        updates.inventory = existing.inventory;
+        if (Array.isArray(updates.variants)) {
+          const liveVariants = new Map(
+            (existing.variants || []).map((variant) => [
+              String(variant._id),
+              variant.inventory,
+            ]),
+          );
+          updates.variants = updates.variants.map((variant) => ({
+            ...variant,
+            ...(variant._id && liveVariants.has(String(variant._id))
+              ? { inventory: liveVariants.get(String(variant._id)) }
+              : {}),
+          }));
+        }
+      }
+
       // A draft auto-save can already be in flight when an admin publishes a
       // new product. It must not arrive later and silently downgrade the
       // published product back to draft.
       if (
-        req.get("X-Auto-Save") === "true" &&
+        isAutoSave &&
         existing.status === "published" &&
         updates.status === "draft"
       ) {
@@ -5849,6 +5895,7 @@ router.put(
       // reason is optional — a status change may be recorded without one
       const order = await Order.findById(req.params.id);
       if (!order) return res.status(404).json({ error: "Order not found" });
+      const previousStatus = order.status;
       applyOrderStatusChange(order, status, {
         reason: String(reason || "").trim(),
         changedBy:
@@ -5867,6 +5914,9 @@ router.put(
         await refundOrderRewardPoints(order);
       }
       await order.save();
+      if (["cancelled", "failed"].includes(status) && !["cancelled", "failed"].includes(previousStatus)) {
+        await releaseOrderStock(order);
+      }
       if (status === "cancelled") {
         await sendOrderCancelledEmail(order, {
           reason: String(reason || "").trim(),

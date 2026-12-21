@@ -36,6 +36,7 @@ import {
   phoneMatchesOrder,
 } from "../lib/orderLookup.js";
 import { applyOrderStatusChange } from "../lib/orderStatus.js";
+import { reconcileOrderStock, releaseOrderStock, reserveOrderStock, restoreReservedStock } from "../lib/orderInventory.js";
 import {
   deductUserRewardPoints,
   refundUserRewardPoints,
@@ -320,6 +321,7 @@ export const resolveAndQuote = async (
     const hasExtraAttrs = Object.keys(extraAttrs).length > 0;
 
     let unitPrice = prod.price ?? 0;
+    let selectedVariant = null;
     if (prod.variants?.length && hasExtraAttrs) {
       // Match the exact combo across Color + Size + every generic group so
       // white+8pin resolves to its own variant/price. Fall back for legacy
@@ -337,6 +339,7 @@ export const resolveAndQuote = async (
           ...(ci.size ? { Size: ci.size } : {}),
         });
       }
+      selectedVariant = variant;
       if (variant && variant.price != null && variant.price > 0) {
         unitPrice = variant.price;
       }
@@ -353,6 +356,7 @@ export const resolveAndQuote = async (
         if (!key) return false;
         return String(attrs[key]).trim().toLowerCase() === targetValue;
       });
+      selectedVariant = variant;
       if (variant && variant.price != null && variant.price > 0) {
         unitPrice = variant.price;
       }
@@ -394,6 +398,7 @@ export const resolveAndQuote = async (
           return hasMatch && colorMatches && sizeMatches;
         });
       }
+      selectedVariant = variant;
 
       // Use variant price if available, otherwise fall back to base product price
       if (variant && variant.price != null && variant.price > 0) {
@@ -403,6 +408,7 @@ export const resolveAndQuote = async (
 
     items.push({
       productId: prod._id,
+      variantId: selectedVariant?._id?.toString() || null,
       title: prod.title,
       price: unitPrice,
       quantity: qty,
@@ -1040,7 +1046,21 @@ router.post("/", orderLimiter, async (req, res) => {
         : null,
     });
 
-    await order.save();
+    let stockReservationApplied = false;
+    try {
+      await reserveOrderStock(order.items);
+      stockReservationApplied = true;
+      order.stockReserved = true;
+      await order.save();
+    } catch (stockOrSaveError) {
+      const persistedOrder = await Order.findById(order._id).select("stockReserved").catch(() => null);
+      if (persistedOrder?.stockReserved) await releaseOrderStock(persistedOrder).catch(() => {});
+      else if (stockReservationApplied) await restoreReservedStock(order.items).catch(() => {});
+      if (/^(Insufficient stock|Please select a valid variant)/.test(stockOrSaveError.message || "")) {
+        return res.status(409).json({ error: stockOrSaveError.message });
+      }
+      throw stockOrSaveError;
+    }
 
     // Mark any open checkout sessions for this customer as completed. Match by
     // userId (logged-in) as well as phone/email so guest checkouts stop showing
@@ -1141,6 +1161,7 @@ router.post("/", orderLimiter, async (req, res) => {
         status: "failed",
         paymentStatus: "failed",
       });
+      await releaseOrderStock(order);
       return res
         .status(503)
         .json({ error: "Payment gateway is not configured on the server." });
@@ -1198,12 +1219,14 @@ router.post("/", orderLimiter, async (req, res) => {
       status: "failed",
       paymentStatus: "failed",
     });
+    await releaseOrderStock(order);
     return res.status(502).json({
       error:
         apiResponse?.failedreason ||
         "Payment gateway initialisation failed. Please try again.",
     });
   } catch (err) {
+    console.error("[orders] Failed to place order:", err);
     res.status(500).json({ error: "Server error placing order." });
   }
 });
@@ -1241,6 +1264,7 @@ router.post("/payment/success", async (req, res) => {
             paymentStatus: "failed",
             updatedAt: new Date(),
           });
+          await releaseOrderStock(order);
           return res.redirect(
             `${FRONTEND_URL}/checkout/fail?orderId=${tran_id}&reason=amount_mismatch`,
           );
@@ -1272,11 +1296,13 @@ router.post("/payment/success", async (req, res) => {
     }
 
     // Validation failed
+    const failedOrder = await Order.findById(tran_id);
     await Order.findByIdAndUpdate(tran_id, {
       status: "failed",
       paymentStatus: "failed",
       updatedAt: new Date(),
     });
+    if (failedOrder) await releaseOrderStock(failedOrder);
     return res.redirect(`${FRONTEND_URL}/checkout/fail?orderId=${tran_id}`);
   } catch (err) {
     res.redirect(`${FRONTEND_URL}/checkout/fail?reason=server_error`);
@@ -1288,11 +1314,13 @@ router.post("/payment/fail", async (req, res) => {
   try {
     const { tran_id } = req.body;
     if (tran_id) {
+      const order = await Order.findById(tran_id);
       await Order.findByIdAndUpdate(tran_id, {
         status: "failed",
         paymentStatus: "failed",
         updatedAt: new Date(),
       });
+      if (order) await releaseOrderStock(order);
     }
     res.redirect(`${FRONTEND_URL}/checkout/fail?orderId=${tran_id || ""}`);
   } catch (err) {
@@ -1306,6 +1334,7 @@ router.post("/payment/cancel", async (req, res) => {
   try {
     const { tran_id } = req.body;
     if (tran_id) {
+      const order = await Order.findById(tran_id);
       await Order.findByIdAndUpdate(tran_id, {
         status: "pending",
         paymentStatus: "unpaid",
@@ -1347,6 +1376,7 @@ router.post("/payment/ipn", async (req, res) => {
               paymentStatus: "failed",
               updatedAt: new Date(),
             });
+            await releaseOrderStock(order);
           }
         }
       }
@@ -1394,7 +1424,15 @@ router.post("/:id/pay", async (req, res) => {
         .status(503)
         .json({ error: "Payment gateway is not configured." });
     }
-
+    if (!order.stockReserved) {
+      try {
+        await reserveOrderStock(order.items);
+        order.stockReserved = true;
+        await order.save();
+      } catch (stockError) {
+        return res.status(409).json({ error: stockError.message || "Insufficient stock to retry this order." });
+      }
+    }
     // Reset to pending so callbacks can update it
     order.status = "pending";
     order.paymentStatus = "unpaid";
@@ -1885,6 +1923,7 @@ router.patch("/:id/cancel", async (req, res) => {
     order.paymentStatus = "cancelled";
     order.updatedAt = new Date();
     await order.save();
+    await releaseOrderStock(order);
 
     if (
       order.userId &&
@@ -1934,6 +1973,7 @@ router.patch("/:id/edit", async (req, res) => {
 
     const { note, address, phone, billingDetails, items, addItems } =
       req.body || {};
+    const previousItems = order.items.map((item) => item.toObject());
     const billingPatch =
       billingDetails && typeof billingDetails === "object"
         ? billingDetails
@@ -2010,6 +2050,13 @@ router.patch("/:id/edit", async (req, res) => {
         if (typeof itemUpdate.attributes !== "undefined") {
           currentItem.attributes =
             Object.keys(nextAttributes).length > 0 ? nextAttributes : null;
+        }
+        if (
+          typeof itemUpdate.color !== "undefined" ||
+          typeof itemUpdate.size !== "undefined" ||
+          typeof itemUpdate.attributes !== "undefined"
+        ) {
+          currentItem.variantId = null;
         }
 
         if (productId) {
@@ -2109,6 +2156,11 @@ router.patch("/:id/edit", async (req, res) => {
     order.markModified("items");
     order.markModified("billingDetails");
     order.updatedAt = new Date();
+    try {
+      await reconcileOrderStock(order, previousItems);
+    } catch (stockError) {
+      return res.status(409).json({ error: stockError.message || "Insufficient stock for this order edit." });
+    }
     await order.save();
 
     res.json({ ok: true, order });
