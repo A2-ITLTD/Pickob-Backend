@@ -58,6 +58,7 @@ router.get("/", async (req, res) => {
   try {
     const {
       q,
+      searchMode,
       categoryId,
       badge,
       flag,
@@ -109,10 +110,21 @@ router.get("/", async (req, res) => {
     };
     if (flag && FLAG_MAP[flag]) filter[FLAG_MAP[flag]] = true;
     if (q) {
-      // Use the pre-built text index (title + description + ingredients.inciName)
-      // for O(log n) lookup — regex does a full O(n) collection scan.
-      // Input capped at 200 chars; $text is injection-safe.
-      filter.$text = { $search: String(q).slice(0, 200) };
+      const query = String(q).slice(0, 200).trim();
+      if (searchMode === "allWords") {
+        // Admin order-entry search: every word must occur in the product title.
+        // Escape regex syntax so user input is treated literally.
+        const words = query.split(/\s+/).filter(Boolean);
+        if (words.length) {
+          filter.$and = words.map((word) => ({
+            title: { $regex: word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" },
+          }));
+        }
+      } else {
+        // Use the pre-built text index (title + description + ingredients.inciName)
+        // for O(log n) lookup — regex does a full O(n) collection scan.
+        filter.$text = { $search: query };
+      }
     }
 
     if (minPrice !== undefined || maxPrice !== undefined) {
@@ -174,7 +186,7 @@ router.get("/", async (req, res) => {
     let sortBy = sortMap[sort] || sortMap.position;
     // When text search is active and no explicit sort was requested, rank by
     // relevance score rather than recency so the best matches surface first.
-    if (q && sort === "position") sortBy = { score: { $meta: "textScore" } };
+    if (q && searchMode !== "allWords" && sort === "position") sortBy = { score: { $meta: "textScore" } };
 
     // Try cache
     const cacheKey = `products:${Buffer.from(JSON.stringify(req.query || {})).toString("base64")}`;

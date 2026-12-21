@@ -1555,6 +1555,7 @@ router.get(
         page = 1,
         limit = 20,
         q,
+        searchMode,
         categoryId,
         status,
         couponStatus,
@@ -1587,11 +1588,27 @@ router.get(
         if (ids.length === 1) filter.categoryId = ids[0];
         else if (ids.length > 1) filter.categoryId = { $in: ids };
       }
-      if (q)
-        filter.$or = [
-          { title: new RegExp(q, "i") },
-          { description: new RegExp(q, "i") },
-        ];
+      if (q) {
+        if (searchMode === "allWords") {
+          const words = String(q)
+            .slice(0, 200)
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+          const escapeRegex = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (words.length) {
+            filter.$and = words.map((word) => {
+              const token = { $regex: escapeRegex(word), $options: "i" };
+              return { $or: [{ title: token }, { description: token }] };
+            });
+          }
+        } else {
+          filter.$or = [
+            { title: new RegExp(q, "i") },
+            { description: new RegExp(q, "i") },
+          ];
+        }
+      }
 
       const [items, total] = await Promise.all([
         Product.find(filter)
