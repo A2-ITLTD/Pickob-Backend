@@ -6916,6 +6916,7 @@ router.post(
         deliveryAreaId,
         deliveryAreaName,
         itemQuantity,
+        itemDescription,
       } = req.body || {};
       if (!courier) {
         return res.status(400).json({ error: "Courier is required" });
@@ -6931,6 +6932,7 @@ router.post(
         deliveryAreaId,
         deliveryAreaName,
         itemQuantity,
+        itemDescription,
       });
 
       if (!result.ok) {
@@ -6944,6 +6946,7 @@ router.post(
       order.shipment.courier = result.courier;
       order.shipment.trackingId = result.consignmentId;
       order.shipment.trackingUrl = result.trackingUrl;
+      order.shipment.itemDescription = itemDescription ?? null;
       order.shipment.bookedAt = new Date();
       order.shipment.bookingSource = "api";
       order.shipment.handedToCourierAt =

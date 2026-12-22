@@ -154,6 +154,7 @@ const ShipmentSchema = new mongoose.Schema(
     trackingId: { type: String, default: null },
     trackingUrl: { type: String, default: null },
     courierStatus: { type: String, default: null },
+    itemDescription: { type: String, default: null },
     handedToCourierAt: { type: Date, default: null },
     deliveredAt: { type: Date, default: null },
     lastSyncAt: { type: Date, default: null },
