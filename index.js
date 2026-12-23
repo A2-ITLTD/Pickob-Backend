@@ -301,7 +301,16 @@ function startBackgroundJobs() {
 }
 
 connectMongo()
-  .then(() => {
+  .then(async () => {
+    try {
+      const [{ default: Order }, { syncOrderNoCounter }] = await Promise.all([
+        import("./models/Order.js"),
+        import("./models/Counter.js"),
+      ]);
+      await syncOrderNoCounter(Order);
+    } catch (err) {
+      logger.warn({ err }, "Failed to sync orderNo counter on startup");
+    }
     startBackgroundJobs();
   })
   .catch(() => {});

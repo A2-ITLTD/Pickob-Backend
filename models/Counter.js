@@ -22,4 +22,21 @@ export async function getNextOrderNo() {
   return 99999 + doc.seq; // seq 1 → 100000, seq 2 → 100001, …
 }
 
+// Safely catch the counter up to the highest existing orderNo in `orders`.
+// Uses $max so seq can only move forward, never backward.
+export async function syncOrderNoCounter(Order) {
+  const latest = await Order.findOne({ orderNo: { $ne: null } })
+    .sort({ orderNo: -1 })
+    .select("orderNo")
+    .lean();
+
+  if (latest?.orderNo && latest.orderNo >= 100000) {
+    await Counter.updateOne(
+      { _id: "orderNo" },
+      { $max: { seq: latest.orderNo - 99999 } },
+      { upsert: true },
+    );
+  }
+}
+
 export default Counter;

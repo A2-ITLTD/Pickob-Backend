@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { getNextOrderNo } from "./Counter.js";
 
 const OrderItemSchema = new mongoose.Schema(
   {
@@ -275,6 +276,9 @@ const OrderSchema = new mongoose.Schema({
 });
 
 OrderSchema.pre("save", async function () {
+  if (this.isNew && this.orderNo == null) {
+    this.orderNo = await getNextOrderNo();
+  }
   this.updatedAt = new Date();
 });
 

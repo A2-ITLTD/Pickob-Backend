@@ -12,7 +12,6 @@ import Discount from "../models/Discount.js";
 import CouponUsage from "../models/CouponUsage.js";
 import CheckoutSession from "../models/CheckoutSession.js";
 import { normalizeBdPhone, toEnglishDigits } from "../lib/bdValidation.js";
-import { getNextOrderNo } from "../models/Counter.js";
 import ShippingSettings from "../models/ShippingSettings.js";
 import ShippingZoneRate from "../models/ShippingZoneRate.js";
 import {
@@ -1005,7 +1004,6 @@ router.post("/", orderLimiter, async (req, res) => {
     }
 
     const order = new Order({
-      orderNo: await getNextOrderNo(),
       userId: resolvedUserId,
       userEmail: userEmail || null,
       items,
