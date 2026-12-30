@@ -178,6 +178,11 @@ const ProductSchema = new mongoose.Schema(
     flashSaleEndsAt: { type: Date, default: null },
     clearance: { type: Boolean, default: false },
     freeShipping: { type: Boolean, default: false },
+    specialPageIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "SpecialPage" }],
+      default: [],
+      index: true,
+    },
 
     // sales / rewards / attributes
     monthlySold: { type: Number, default: 0 }, // bought in past month

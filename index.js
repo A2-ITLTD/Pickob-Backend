@@ -47,6 +47,7 @@ import authRoutes from "./routes/auth.js";
 import adminRoutes from "./routes/admin.js";
 import productRoutes from "./routes/products.js";
 import specialCollectionRoutes from "./routes/specialCollection.js";
+import specialPagesRoutes from "./routes/specialPages.js";
 import blogRoutes from "./routes/blog.js";
 import userRoutes from "./routes/user.js";
 import orderRoutes from "./routes/orders.js";
@@ -58,6 +59,7 @@ import contactRoutes from "./routes/contact.js";
 import cartRoutes from "./routes/cart.js";
 import cronRoutes from "./routes/cron.js";
 import chatRoutes from "./routes/chat.js";
+import ogRoutes from "./routes/og.js";
 import { syncActiveShipments } from "./lib/shipmentTracking.js";
 import { seedDefaultsIfEmpty } from "./lib/courierDefaults.js";
 import { generalLimiter } from "./lib/rateLimiters.js";
@@ -331,6 +333,7 @@ app.use("/api/coupons", couponRoutes); // coupon listing, eligibility checking, 
 
 app.use("/api/products", productRoutes); //here have all of the product related routes like add product, update product, delete product, get products etc.
 app.use("/api/special-collection", specialCollectionRoutes);
+app.use("/api/special-pages", specialPagesRoutes);
 
 app.use("/api/blog", blogRoutes); //here have all of the blog related routes like add blog, update blog, delete blog, get blogs etc.
 
@@ -342,6 +345,7 @@ app.use("/api/cart", cartRoutes); // shareable cart links
 app.use("/api/cron", cronRoutes); // external-pinger-triggered background jobs (Vercel-safe)
 
 app.use("/api/chat", chatRoutes); // support chatbot: visitor send/poll + admin inbox
+app.use("/api/og", ogRoutes); // Open Graph meta tags for social-media preview bots
 
 // Public: list active occasion sections (used by homepage)
 app.get("/api/occasions", async (req, res) => {

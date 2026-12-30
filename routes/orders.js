@@ -8,6 +8,7 @@ import Product from "../models/Product.js";
 import User from "../models/User.js";
 import Admin from "../models/Admin.js";
 import { resolveIndex } from "../lib/barcodeIndex.js";
+import { applyOfferPricingToProducts } from "../lib/offerPricing.js";
 import Discount from "../models/Discount.js";
 import CouponUsage from "../models/CouponUsage.js";
 import CheckoutSession from "../models/CheckoutSession.js";
@@ -292,7 +293,8 @@ export const resolveAndQuote = async (
   area = null,
 ) => {
   const productIds = clientItems.map((i) => i.productId).filter(Boolean);
-  const dbProducts = await Product.find({ _id: { $in: productIds } }).lean();
+  const rawDbProducts = await Product.find({ _id: { $in: productIds } }).lean();
+  const dbProducts = await applyOfferPricingToProducts(rawDbProducts);
   const productMap = Object.fromEntries(
     dbProducts.map((p) => [p._id.toString(), p]),
   );

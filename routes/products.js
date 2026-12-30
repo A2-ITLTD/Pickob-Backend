@@ -9,6 +9,10 @@ import { redisClient, clearProductsCache } from "../lib/redis.js";
 import { getCatMemCache, setCatMemCache } from "../lib/catCache.js";
 import { processAndSaveImage } from "../lib/localUpload.js";
 import { resolveIndex } from "../lib/barcodeIndex.js";
+import {
+  applyOfferPricingToProduct,
+  applyOfferPricingToProducts,
+} from "../lib/offerPricing.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -194,11 +198,15 @@ router.get("/", async (req, res) => {
       try {
         const cached = await redisClient.get(cacheKey);
         if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed.items)) {
+            parsed.items = await applyOfferPricingToProducts(parsed.items);
+          }
           res.setHeader(
             "Cache-Control",
             "public, max-age=30, stale-while-revalidate=120",
           );
-          return res.json(JSON.parse(cached));
+          return res.json(parsed);
         }
       } catch {
         // ignore cache errors
@@ -287,11 +295,14 @@ router.get("/", async (req, res) => {
         .catch(() => {});
     }
 
+    const liveItems = Array.isArray(payload.items)
+      ? await applyOfferPricingToProducts(payload.items)
+      : payload.items;
     res.setHeader(
       "Cache-Control",
       "public, max-age=30, stale-while-revalidate=120",
     );
-    res.json(payload);
+    res.json({ ...payload, items: liveItems });
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }
@@ -358,11 +369,14 @@ router.get("/categories", async (req, res) => {
         .setEx(CAT_CACHE_KEY, 600, JSON.stringify(payload))
         .catch(() => {});
     }
+    const liveItems = Array.isArray(payload.items)
+      ? await applyOfferPricingToProducts(payload.items)
+      : payload.items;
     res.setHeader(
       "Cache-Control",
       "public, max-age=30, stale-while-revalidate=120",
     );
-    res.json(payload);
+    res.json({ ...payload, items: liveItems });
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }
@@ -504,7 +518,10 @@ router.get("/:id", async (req, res) => {
     if (redisClient?.isReady) {
       try {
         const cached = await redisClient.get(prodCacheKey);
-        if (cached) return res.json({ product: JSON.parse(cached) });
+        if (cached) {
+          const live = await applyOfferPricingToProduct(JSON.parse(cached));
+          return res.json({ product: live });
+        }
       } catch {
         // ignore cache errors
       }
@@ -531,7 +548,7 @@ router.get("/:id", async (req, res) => {
         )
         .catch(() => {});
     }
-    res.json({ product: safeProd });
+    res.json({ product: await applyOfferPricingToProduct(safeProd) });
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }
@@ -1060,7 +1077,10 @@ router.get("/batch", async (req, res) => {
         "_id title price compareAtPrice images availability inventory slug variants freeShipping",
       )
       .lean();
-    res.json({ products: products.map(stripBuyingPrice) });
+    const liveBatch = await applyOfferPricingToProducts(
+      products.map(stripBuyingPrice),
+    );
+    res.json({ products: liveBatch });
   } catch (err) {
     res.status(500).json({ error: "Server error" });
   }
