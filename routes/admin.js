@@ -85,6 +85,12 @@ import {
 import { fetchLifetimeCourierStats } from "../lib/courierFraudCheck.js";
 import { releaseOrderStock } from "../lib/orderInventory.js";
 import {
+  formatInvoiceNumber,
+  getItemWarrantyStatus,
+  stampOrderWarranty,
+  voidOrderWarranty,
+} from "../lib/warranty.js";
+import {
   creditOrderRewardPoints,
   POINTS_PER_TK,
   pointsToTk,
@@ -5312,6 +5318,139 @@ router.get(
   },
 );
 
+// GET /api/admin/warranty — flattened per-item warranty & invoice lookup panel
+router.get(
+  "/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const { q = "", status = "all", page = 1, limit = 30 } = req.query;
+      const filter = { deletedAt: null };
+      const trimmed = String(q || "").trim().replace(/^#/, "");
+      if (trimmed) {
+        const orClauses = [
+          { "billingDetails.name": { $regex: trimmed, $options: "i" } },
+          { "billingDetails.phone": { $regex: trimmed, $options: "i" } },
+          { "items.title": { $regex: trimmed, $options: "i" } },
+          { invoiceNo: { $regex: trimmed, $options: "i" } },
+        ];
+        const invMatch = trimmed.match(/^inv-(?:pk)?0*(\d+)$/i);
+        if (invMatch) {
+          orClauses.push({ invoiceNo: `INV-${invMatch[1]}` });
+          orClauses.push({ orderNo: Number(invMatch[1]) });
+        }
+        const pkMatch = trimmed.match(/^pk0*(\d+)$/i);
+        if (pkMatch) {
+          orClauses.push({ orderNo: Number(pkMatch[1]) });
+        }
+        filter.$or = orClauses;
+      }
+
+      const orders = await Order.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean();
+
+      const now = new Date();
+      const rows = [];
+      for (const order of orders) {
+        const invoiceNo = formatInvoiceNumber(order);
+        const orderNumber = formatOrderNumber(order);
+        const items = Array.isArray(order.items) ? order.items : [];
+        items.forEach((item, itemIndex) => {
+          const warranty = getItemWarrantyStatus(item, now);
+          if (status && status !== "all" && warranty.status !== status) return;
+          rows.push({
+            orderId: String(order._id),
+            orderNo: order.orderNo ?? null,
+            orderNumber,
+            invoiceNo,
+            orderStatus: order.status,
+            createdAt: order.createdAt,
+            customerName: order.billingDetails?.name || "—",
+            phone: order.billingDetails?.phone || "",
+            payment: {
+              method: order.paymentMethod || "cash-on-delivery",
+              status: order.paymentStatus || "cod",
+              subtotal: Number(order.subtotal) || 0,
+              shipping: Number(order.shipping) || 0,
+              discount: Number(order.discount) || 0,
+              total: Number(order.total) || 0,
+            },
+            itemIndex,
+            productId: item.productId || null,
+            title: item.title || "—",
+            quantity: Number(item.quantity) || 1,
+            price: Number(item.price) || 0,
+            warrantyDays: Number(item.warrantyDays) || 0,
+            warrantyLabel: item.warrantyLabel || "",
+            warranty,
+          });
+        });
+      }
+
+      const p = Math.max(1, parseInt(page) || 1);
+      const l = Math.min(100, Math.max(1, parseInt(limit) || 30));
+      const total = rows.length;
+      const paginated = rows.slice((p - 1) * l, p * l);
+
+      res.json({
+        ok: true,
+        total,
+        page: p,
+        limit: l,
+        rows: paginated,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not load warranty list." });
+    }
+  },
+);
+
+// PATCH /api/admin/orders/:id/warranty — manual start/edit/void warranty controls
+router.patch(
+  "/orders/:id/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.id);
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      const { action, deliveredAt, reason, itemIndex } = req.body || {};
+      if (action === "start") {
+        const startDate = deliveredAt ? new Date(deliveredAt) : new Date();
+        stampOrderWarranty(order, startDate, { force: true });
+      } else if (action === "void") {
+        voidOrderWarranty(
+          order,
+          reason || "Manually voided by admin",
+          itemIndex != null ? Number(itemIndex) : null,
+        );
+      } else {
+        return res.status(400).json({ error: "Invalid action. Use 'start' or 'void'." });
+      }
+
+      if (!order.invoiceNo && order.orderNo != null) {
+        order.invoiceNo = formatInvoiceNumber(order);
+      }
+      await order.save();
+
+      res.json({
+        ok: true,
+        invoiceNo: formatInvoiceNumber(order),
+        items: (order.items || []).map((item) => ({
+          ...(typeof item.toObject === "function" ? item.toObject() : item),
+          warranty: getItemWarrantyStatus(item),
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not update warranty." });
+    }
+  },
+);
+
 // GET /api/admin/orders
 router.get(
   "/orders",
@@ -5388,6 +5527,12 @@ router.get(
         // dashboard, e.g. "#A1B2C3D4"). Strip a leading '#' and match the last
         // 8 hex chars of the stringified _id, allowing partial suffixes too.
         const idQuery = q.trim().replace(/^#/, "");
+        // New-style "INV-100000" invoice number → match invoiceNo or orderNo.
+        const invMatch = idQuery.match(/^inv-0*(\d+)$/i);
+        if (invMatch) {
+          orClauses.push({ invoiceNo: `INV-${invMatch[1]}` });
+          orClauses.push({ orderNo: Number(invMatch[1]) });
+        }
         // New-style "pk100000" order number → match numeric orderNo directly.
         const pkMatch = idQuery.match(/^pk0*(\d+)$/i);
         if (pkMatch) {
@@ -5520,6 +5665,139 @@ router.get(
   },
 );
 
+// GET /api/admin/warranty — flattened per-item warranty & invoice lookup panel
+router.get(
+  "/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const { q = "", status = "all", page = 1, limit = 30 } = req.query;
+      const filter = { deletedAt: null };
+      const trimmed = String(q || "").trim().replace(/^#/, "");
+      if (trimmed) {
+        const orClauses = [
+          { "billingDetails.name": { $regex: trimmed, $options: "i" } },
+          { "billingDetails.phone": { $regex: trimmed, $options: "i" } },
+          { "items.title": { $regex: trimmed, $options: "i" } },
+          { invoiceNo: { $regex: trimmed, $options: "i" } },
+        ];
+        const invMatch = trimmed.match(/^inv-(?:pk)?0*(\d+)$/i);
+        if (invMatch) {
+          orClauses.push({ invoiceNo: `INV-${invMatch[1]}` });
+          orClauses.push({ orderNo: Number(invMatch[1]) });
+        }
+        const pkMatch = trimmed.match(/^pk0*(\d+)$/i);
+        if (pkMatch) {
+          orClauses.push({ orderNo: Number(pkMatch[1]) });
+        }
+        filter.$or = orClauses;
+      }
+
+      const orders = await Order.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean();
+
+      const now = new Date();
+      const rows = [];
+      for (const order of orders) {
+        const invoiceNo = formatInvoiceNumber(order);
+        const orderNumber = formatOrderNumber(order);
+        const items = Array.isArray(order.items) ? order.items : [];
+        items.forEach((item, itemIndex) => {
+          const warranty = getItemWarrantyStatus(item, now);
+          if (status && status !== "all" && warranty.status !== status) return;
+          rows.push({
+            orderId: String(order._id),
+            orderNo: order.orderNo ?? null,
+            orderNumber,
+            invoiceNo,
+            orderStatus: order.status,
+            createdAt: order.createdAt,
+            customerName: order.billingDetails?.name || "—",
+            phone: order.billingDetails?.phone || "",
+            payment: {
+              method: order.paymentMethod || "cash-on-delivery",
+              status: order.paymentStatus || "cod",
+              subtotal: Number(order.subtotal) || 0,
+              shipping: Number(order.shipping) || 0,
+              discount: Number(order.discount) || 0,
+              total: Number(order.total) || 0,
+            },
+            itemIndex,
+            productId: item.productId || null,
+            title: item.title || "—",
+            quantity: Number(item.quantity) || 1,
+            price: Number(item.price) || 0,
+            warrantyDays: Number(item.warrantyDays) || 0,
+            warrantyLabel: item.warrantyLabel || "",
+            warranty,
+          });
+        });
+      }
+
+      const p = Math.max(1, parseInt(page) || 1);
+      const l = Math.min(100, Math.max(1, parseInt(limit) || 30));
+      const total = rows.length;
+      const paginated = rows.slice((p - 1) * l, p * l);
+
+      res.json({
+        ok: true,
+        total,
+        page: p,
+        limit: l,
+        rows: paginated,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not load warranty list." });
+    }
+  },
+);
+
+// PATCH /api/admin/orders/:id/warranty — manual start/edit/void warranty controls
+router.patch(
+  "/orders/:id/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.id);
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      const { action, deliveredAt, reason, itemIndex } = req.body || {};
+      if (action === "start") {
+        const startDate = deliveredAt ? new Date(deliveredAt) : new Date();
+        stampOrderWarranty(order, startDate, { force: true });
+      } else if (action === "void") {
+        voidOrderWarranty(
+          order,
+          reason || "Manually voided by admin",
+          itemIndex != null ? Number(itemIndex) : null,
+        );
+      } else {
+        return res.status(400).json({ error: "Invalid action. Use 'start' or 'void'." });
+      }
+
+      if (!order.invoiceNo && order.orderNo != null) {
+        order.invoiceNo = formatInvoiceNumber(order);
+      }
+      await order.save();
+
+      res.json({
+        ok: true,
+        invoiceNo: formatInvoiceNumber(order),
+        items: (order.items || []).map((item) => ({
+          ...(typeof item.toObject === "function" ? item.toObject() : item),
+          warranty: getItemWarrantyStatus(item),
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not update warranty." });
+    }
+  },
+);
+
 // GET /api/admin/orders/timeline — recent status-change events across all orders
 router.get(
   "/orders/timeline",
@@ -5572,6 +5850,139 @@ router.get(
       res.json({ events: sliced });
     } catch (err) {
       res.status(500).json({ error: "Server error" });
+    }
+  },
+);
+
+// GET /api/admin/warranty — flattened per-item warranty & invoice lookup panel
+router.get(
+  "/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const { q = "", status = "all", page = 1, limit = 30 } = req.query;
+      const filter = { deletedAt: null };
+      const trimmed = String(q || "").trim().replace(/^#/, "");
+      if (trimmed) {
+        const orClauses = [
+          { "billingDetails.name": { $regex: trimmed, $options: "i" } },
+          { "billingDetails.phone": { $regex: trimmed, $options: "i" } },
+          { "items.title": { $regex: trimmed, $options: "i" } },
+          { invoiceNo: { $regex: trimmed, $options: "i" } },
+        ];
+        const invMatch = trimmed.match(/^inv-(?:pk)?0*(\d+)$/i);
+        if (invMatch) {
+          orClauses.push({ invoiceNo: `INV-${invMatch[1]}` });
+          orClauses.push({ orderNo: Number(invMatch[1]) });
+        }
+        const pkMatch = trimmed.match(/^pk0*(\d+)$/i);
+        if (pkMatch) {
+          orClauses.push({ orderNo: Number(pkMatch[1]) });
+        }
+        filter.$or = orClauses;
+      }
+
+      const orders = await Order.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean();
+
+      const now = new Date();
+      const rows = [];
+      for (const order of orders) {
+        const invoiceNo = formatInvoiceNumber(order);
+        const orderNumber = formatOrderNumber(order);
+        const items = Array.isArray(order.items) ? order.items : [];
+        items.forEach((item, itemIndex) => {
+          const warranty = getItemWarrantyStatus(item, now);
+          if (status && status !== "all" && warranty.status !== status) return;
+          rows.push({
+            orderId: String(order._id),
+            orderNo: order.orderNo ?? null,
+            orderNumber,
+            invoiceNo,
+            orderStatus: order.status,
+            createdAt: order.createdAt,
+            customerName: order.billingDetails?.name || "—",
+            phone: order.billingDetails?.phone || "",
+            payment: {
+              method: order.paymentMethod || "cash-on-delivery",
+              status: order.paymentStatus || "cod",
+              subtotal: Number(order.subtotal) || 0,
+              shipping: Number(order.shipping) || 0,
+              discount: Number(order.discount) || 0,
+              total: Number(order.total) || 0,
+            },
+            itemIndex,
+            productId: item.productId || null,
+            title: item.title || "—",
+            quantity: Number(item.quantity) || 1,
+            price: Number(item.price) || 0,
+            warrantyDays: Number(item.warrantyDays) || 0,
+            warrantyLabel: item.warrantyLabel || "",
+            warranty,
+          });
+        });
+      }
+
+      const p = Math.max(1, parseInt(page) || 1);
+      const l = Math.min(100, Math.max(1, parseInt(limit) || 30));
+      const total = rows.length;
+      const paginated = rows.slice((p - 1) * l, p * l);
+
+      res.json({
+        ok: true,
+        total,
+        page: p,
+        limit: l,
+        rows: paginated,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not load warranty list." });
+    }
+  },
+);
+
+// PATCH /api/admin/orders/:id/warranty — manual start/edit/void warranty controls
+router.patch(
+  "/orders/:id/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.id);
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      const { action, deliveredAt, reason, itemIndex } = req.body || {};
+      if (action === "start") {
+        const startDate = deliveredAt ? new Date(deliveredAt) : new Date();
+        stampOrderWarranty(order, startDate, { force: true });
+      } else if (action === "void") {
+        voidOrderWarranty(
+          order,
+          reason || "Manually voided by admin",
+          itemIndex != null ? Number(itemIndex) : null,
+        );
+      } else {
+        return res.status(400).json({ error: "Invalid action. Use 'start' or 'void'." });
+      }
+
+      if (!order.invoiceNo && order.orderNo != null) {
+        order.invoiceNo = formatInvoiceNumber(order);
+      }
+      await order.save();
+
+      res.json({
+        ok: true,
+        invoiceNo: formatInvoiceNumber(order),
+        items: (order.items || []).map((item) => ({
+          ...(typeof item.toObject === "function" ? item.toObject() : item),
+          warranty: getItemWarrantyStatus(item),
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not update warranty." });
     }
   },
 );
@@ -5804,6 +6215,139 @@ router.delete(
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: "Server error" });
+    }
+  },
+);
+
+// GET /api/admin/warranty — flattened per-item warranty & invoice lookup panel
+router.get(
+  "/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const { q = "", status = "all", page = 1, limit = 30 } = req.query;
+      const filter = { deletedAt: null };
+      const trimmed = String(q || "").trim().replace(/^#/, "");
+      if (trimmed) {
+        const orClauses = [
+          { "billingDetails.name": { $regex: trimmed, $options: "i" } },
+          { "billingDetails.phone": { $regex: trimmed, $options: "i" } },
+          { "items.title": { $regex: trimmed, $options: "i" } },
+          { invoiceNo: { $regex: trimmed, $options: "i" } },
+        ];
+        const invMatch = trimmed.match(/^inv-(?:pk)?0*(\d+)$/i);
+        if (invMatch) {
+          orClauses.push({ invoiceNo: `INV-${invMatch[1]}` });
+          orClauses.push({ orderNo: Number(invMatch[1]) });
+        }
+        const pkMatch = trimmed.match(/^pk0*(\d+)$/i);
+        if (pkMatch) {
+          orClauses.push({ orderNo: Number(pkMatch[1]) });
+        }
+        filter.$or = orClauses;
+      }
+
+      const orders = await Order.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean();
+
+      const now = new Date();
+      const rows = [];
+      for (const order of orders) {
+        const invoiceNo = formatInvoiceNumber(order);
+        const orderNumber = formatOrderNumber(order);
+        const items = Array.isArray(order.items) ? order.items : [];
+        items.forEach((item, itemIndex) => {
+          const warranty = getItemWarrantyStatus(item, now);
+          if (status && status !== "all" && warranty.status !== status) return;
+          rows.push({
+            orderId: String(order._id),
+            orderNo: order.orderNo ?? null,
+            orderNumber,
+            invoiceNo,
+            orderStatus: order.status,
+            createdAt: order.createdAt,
+            customerName: order.billingDetails?.name || "—",
+            phone: order.billingDetails?.phone || "",
+            payment: {
+              method: order.paymentMethod || "cash-on-delivery",
+              status: order.paymentStatus || "cod",
+              subtotal: Number(order.subtotal) || 0,
+              shipping: Number(order.shipping) || 0,
+              discount: Number(order.discount) || 0,
+              total: Number(order.total) || 0,
+            },
+            itemIndex,
+            productId: item.productId || null,
+            title: item.title || "—",
+            quantity: Number(item.quantity) || 1,
+            price: Number(item.price) || 0,
+            warrantyDays: Number(item.warrantyDays) || 0,
+            warrantyLabel: item.warrantyLabel || "",
+            warranty,
+          });
+        });
+      }
+
+      const p = Math.max(1, parseInt(page) || 1);
+      const l = Math.min(100, Math.max(1, parseInt(limit) || 30));
+      const total = rows.length;
+      const paginated = rows.slice((p - 1) * l, p * l);
+
+      res.json({
+        ok: true,
+        total,
+        page: p,
+        limit: l,
+        rows: paginated,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not load warranty list." });
+    }
+  },
+);
+
+// PATCH /api/admin/orders/:id/warranty — manual start/edit/void warranty controls
+router.patch(
+  "/orders/:id/warranty",
+  requireAdmin,
+  requirePermission("orders"),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.id);
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      const { action, deliveredAt, reason, itemIndex } = req.body || {};
+      if (action === "start") {
+        const startDate = deliveredAt ? new Date(deliveredAt) : new Date();
+        stampOrderWarranty(order, startDate, { force: true });
+      } else if (action === "void") {
+        voidOrderWarranty(
+          order,
+          reason || "Manually voided by admin",
+          itemIndex != null ? Number(itemIndex) : null,
+        );
+      } else {
+        return res.status(400).json({ error: "Invalid action. Use 'start' or 'void'." });
+      }
+
+      if (!order.invoiceNo && order.orderNo != null) {
+        order.invoiceNo = formatInvoiceNumber(order);
+      }
+      await order.save();
+
+      res.json({
+        ok: true,
+        invoiceNo: formatInvoiceNumber(order),
+        items: (order.items || []).map((item) => ({
+          ...(typeof item.toObject === "function" ? item.toObject() : item),
+          warranty: getItemWarrantyStatus(item),
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || "Could not update warranty." });
     }
   },
 );

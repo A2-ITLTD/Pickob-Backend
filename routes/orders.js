@@ -9,6 +9,7 @@ import User from "../models/User.js";
 import Admin from "../models/Admin.js";
 import { resolveIndex } from "../lib/barcodeIndex.js";
 import { applyOfferPricingToProducts } from "../lib/offerPricing.js";
+import { parseWarrantyDays } from "../lib/warranty.js";
 import Discount from "../models/Discount.js";
 import CouponUsage from "../models/CouponUsage.js";
 import CheckoutSession from "../models/CheckoutSession.js";
@@ -422,6 +423,8 @@ export const resolveAndQuote = async (
       attributes: hasExtraAttrs ? extraAttrs : null,
       rewardPoints: Math.max(0, Number(prod.rewardPoints) || 0),
       isPreorder: prod.availability === "pre_order",
+      warrantyDays: parseWarrantyDays(prod.warranty?.period),
+      warrantyLabel: String(prod.warranty?.period || "").trim(),
     });
   }
 

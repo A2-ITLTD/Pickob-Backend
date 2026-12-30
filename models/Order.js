@@ -20,6 +20,13 @@ const OrderItemSchema = new mongoose.Schema(
     attributes: { type: Object, default: null },
     rewardPoints: { type: Number, default: 0 },
     isPreorder: { type: Boolean, default: false },
+    // Warranty snapshot at order creation (never mutates when product edits later)
+    warrantyDays: { type: Number, default: 0 },
+    warrantyLabel: { type: String, default: "" },
+    warrantyStartsAt: { type: Date, default: null },
+    warrantyEndsAt: { type: Date, default: null },
+    warrantyVoidedAt: { type: Date, default: null },
+    warrantyVoidReason: { type: String, default: "" },
   },
   { _id: false },
 );
@@ -176,6 +183,7 @@ const OrderSchema = new mongoose.Schema({
   // orderNo and fall back to the legacy "#<_id suffix>" format. Sparse+unique
   // so the many legacy docs without it don't collide on null.
   orderNo: { type: Number, index: true, sparse: true, unique: true },
+  invoiceNo: { type: String, index: true, sparse: true, unique: true },
   userId: { type: String, default: null }, // MongoDB _id as string (may be null for guests)
   userEmail: { type: String, default: null },
   items: { type: [OrderItemSchema], required: true },
@@ -278,6 +286,9 @@ const OrderSchema = new mongoose.Schema({
 OrderSchema.pre("save", async function () {
   if (this.isNew && this.orderNo == null) {
     this.orderNo = await getNextOrderNo();
+  }
+  if (this.isNew && !this.invoiceNo && this.orderNo != null) {
+    this.invoiceNo = `INV-${this.orderNo}`;
   }
   this.updatedAt = new Date();
 });
